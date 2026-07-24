@@ -1,12 +1,16 @@
 """
 Hand Tracking Module for GestureNav AI
-Uses MediaPipe Hands for 21-landmark hand detection and tracking
+Uses MediaPipe Tasks HandLandmarker for 21-landmark hand detection and tracking
 """
 
 import cv2
 import numpy as np
+import os
+import time
 from typing import List, Tuple, Optional, Dict
 import mediapipe as mp
+from mediapipe.tasks import python
+from mediapipe.tasks.python import vision
 
 from utils.config import config
 from utils.logger import get_logger
@@ -14,29 +18,36 @@ from utils.helpers import calculate_distance, calculate_midpoint
 
 logger = get_logger(__name__)
 
+# Path to the hand landmarker model
+MODEL_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'assets', 'hand_landmarker.task')
+
 
 class HandTracker:
-    """Tracks hands using MediaPipe Hands"""
+    """Tracks hands using MediaPipe Tasks HandLandmarker"""
     
     def __init__(self):
-        """Initialize hand tracker with MediaPipe"""
-        self.mp_hands = mp.solutions.hands
-        self.hands = self.mp_hands.Hands(
-            static_image_mode=False,
-            max_num_hands=config.gesture.MAX_HANDS,
-            model_complexity=config.gesture.MODEL_COMPLEXITY,
-            min_detection_confidence=0.6,
+        """Initialize hand tracker with MediaPipe Tasks API"""
+        base_options = python.BaseOptions(model_asset_path=MODEL_PATH)
+        options = vision.HandLandmarkerOptions(
+            base_options=base_options,
+            running_mode=vision.RunningMode.VIDEO,
+            num_hands=config.gesture.MAX_HANDS,
+            min_hand_detection_confidence=0.6,
+            min_hand_presence_confidence=0.6,
             min_tracking_confidence=0.6
         )
-        self.mp_draw = mp.solutions.drawing_utils
-        self.mp_drawing_styles = mp.solutions.drawing_styles
+        self.detector = vision.HandLandmarker.create_from_options(options)
+        self._timestamp_ms = 0
         
         # Connection colors
         self.connection_color = (0, 255, 127)
         self.landmark_color = (255, 0, 0)
         self.bbox_color = (0, 255, 255)
         
-        logger.info("Hand tracker initialized with MediaPipe")
+        # Hand connections for drawing
+        self.hand_connections = vision.HandLandmarksConnections.HAND_CONNECTIONS
+        
+        logger.info("Hand tracker initialized with MediaPipe Tasks API")
     
     def process_frame(self, frame: np.ndarray) -> Tuple[List[Dict], np.ndarray]:
         """
@@ -52,15 +63,21 @@ class HandTracker:
             # Convert BGR to RGB for MediaPipe
             rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             
-            # Process with MediaPipe
-            results = self.hands.process(rgb_frame)
+            # Create MediaPipe Image
+            mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_frame)
+            
+            # Increment timestamp for VIDEO mode
+            self._timestamp_ms += 33  # ~30 FPS
+            
+            # Process with MediaPipe Tasks
+            results = self.detector.detect_for_video(mp_image, self._timestamp_ms)
             
             hand_data_list = []
             
-            if results.multi_hand_landmarks and results.multi_handedness:
+            if results.hand_landmarks and results.handedness:
                 for idx, (landmarks, handedness) in enumerate(zip(
-                    results.multi_hand_landmarks,
-                    results.multi_handedness
+                    results.hand_landmarks,
+                    results.handedness
                 )):
                     hand_data = self._extract_hand_data(
                         landmarks, handedness, frame.shape
@@ -68,7 +85,7 @@ class HandTracker:
                     hand_data_list.append(hand_data)
                     
                     # Draw landmarks and connections
-                    self._draw_hand(frame, landmarks)
+                    self._draw_hand(frame, landmarks, frame.shape)
             
             return hand_data_list, frame
             
@@ -83,11 +100,11 @@ class HandTracker:
         frame_shape: Tuple[int, int, int]
     ) -> Dict:
         """
-        Extract hand data from MediaPipe landmarks
+        Extract hand data from MediaPipe Tasks landmarks
         
         Args:
-            landmarks: MediaPipe hand landmarks
-            handedness: MediaPipe handedness info
+            landmarks: List of NormalizedLandmark from Tasks API
+            handedness: List of Category from Tasks API
             frame_shape: Frame shape (height, width, channels)
             
         Returns:
@@ -97,7 +114,7 @@ class HandTracker:
         
         # Extract landmark coordinates
         landmark_coords = []
-        for lm in landmarks.landmark:
+        for lm in landmarks:
             x = int(lm.x * width)
             y = int(lm.y * height)
             landmark_coords.append((x, y))
@@ -124,9 +141,9 @@ class HandTracker:
             'pinky': landmark_coords[20]
         }
         
-        # Get handedness
-        hand_label = handedness.classification[0].label
-        hand_score = handedness.classification[0].score
+        # Get handedness (Tasks API returns list of Category)
+        hand_label = handedness[0].category_name
+        hand_score = handedness[0].score
         
         return {
             'landmarks': landmark_coords,
@@ -138,22 +155,34 @@ class HandTracker:
             'landmarks_obj': landmarks
         }
     
-    def _draw_hand(self, frame: np.ndarray, landmarks) -> None:
+    def _draw_hand(self, frame: np.ndarray, landmarks, frame_shape: Tuple[int, int, int]) -> None:
         """
         Draw hand landmarks and connections on frame
         
         Args:
             frame: Frame to draw on
-            landmarks: MediaPipe landmarks
+            landmarks: List of NormalizedLandmark from Tasks API
+            frame_shape: Frame shape for coordinate conversion
         """
+        height, width = frame_shape[:2]
+        
+        # Convert normalized landmarks to pixel coordinates
+        points = []
+        for lm in landmarks:
+            x = int(lm.x * width)
+            y = int(lm.y * height)
+            points.append((x, y))
+        
+        # Draw connections
+        for connection in self.hand_connections:
+            start_idx = connection.start
+            end_idx = connection.end
+            if start_idx < len(points) and end_idx < len(points):
+                cv2.line(frame, points[start_idx], points[end_idx], self.connection_color, 2)
+        
         # Draw landmarks
-        self.mp_draw.draw_landmarks(
-            frame,
-            landmarks,
-            self.mp_hands.HAND_CONNECTIONS,
-            self.mp_drawing_styles.get_default_hand_landmarks_style(),
-            self.mp_drawing_styles.get_default_hand_connections_style()
-        )
+        for point in points:
+            cv2.circle(frame, point, 4, self.landmark_color, -1)
     
     def draw_custom_overlay(
         self,
@@ -280,6 +309,6 @@ class HandTracker:
     
     def release(self) -> None:
         """Release MediaPipe resources"""
-        if self.hands:
-            self.hands.close()
+        if self.detector:
+            self.detector.close()
         logger.info("Hand tracker resources released")

@@ -1,13 +1,16 @@
 """
 Face Tracking Module for GestureNav AI
-Uses MediaPipe Face Detection for driver face detection
+Uses MediaPipe Tasks FaceDetector for driver face detection
 """
 
 import cv2
 import numpy as np
+import os
 import time
 from typing import Optional, Dict, Tuple
 import mediapipe as mp
+from mediapipe.tasks import python
+from mediapipe.tasks.python import vision
 
 from utils.config import config
 from utils.logger import get_logger
@@ -15,22 +18,28 @@ from utils.helpers import calculate_midpoint
 
 logger = get_logger(__name__)
 
+# Path to the face detector model
+MODEL_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'assets', 'face_detector.tflite')
+
 
 class FaceTracker:
-    """Tracks driver face using MediaPipe Face Detection"""
+    """Tracks driver face using MediaPipe Tasks FaceDetector"""
     
     def __init__(self, detection_timeout: float = 2.0):
         """
-        Initialize face tracker with MediaPipe
+        Initialize face tracker with MediaPipe Tasks API
         
         Args:
             detection_timeout: Seconds before face is considered lost
         """
-        self.mp_face_detection = mp.solutions.face_detection
-        self.face_detection = self.mp_face_detection.FaceDetection(
-            model_selection=0,
+        base_options = python.BaseOptions(model_asset_path=MODEL_PATH)
+        options = vision.FaceDetectorOptions(
+            base_options=base_options,
+            running_mode=vision.RunningMode.VIDEO,
             min_detection_confidence=0.6
         )
+        self.detector = vision.FaceDetector.create_from_options(options)
+        self._timestamp_ms = 0
         
         self.detection_timeout = detection_timeout
         self.last_detection_time = 0.0
@@ -42,7 +51,7 @@ class FaceTracker:
         self.bbox_color = (0, 255, 0)
         self.center_color = (255, 0, 255)
         
-        logger.info("Face tracker initialized with MediaPipe")
+        logger.info("Face tracker initialized with MediaPipe Tasks API")
     
     def process_frame(self, frame: np.ndarray) -> Tuple[Optional[Dict], np.ndarray]:
         """
@@ -58,8 +67,14 @@ class FaceTracker:
             # Convert BGR to RGB for MediaPipe
             rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             
-            # Process with MediaPipe
-            results = self.face_detection.process(rgb_frame)
+            # Create MediaPipe Image
+            mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_frame)
+            
+            # Increment timestamp for VIDEO mode
+            self._timestamp_ms += 33  # ~30 FPS
+            
+            # Process with MediaPipe Tasks
+            results = self.detector.detect_for_video(mp_image, self._timestamp_ms)
             
             face_data = None
             
@@ -96,10 +111,10 @@ class FaceTracker:
         frame_shape: Tuple[int, int, int]
     ) -> Dict:
         """
-        Extract face data from MediaPipe detection
+        Extract face data from MediaPipe Tasks detection
         
         Args:
-            detection: MediaPipe face detection
+            detection: MediaPipe Tasks Detection object
             frame_shape: Frame shape (height, width, channels)
             
         Returns:
@@ -107,20 +122,20 @@ class FaceTracker:
         """
         height, width = frame_shape[:2]
         
-        # Get bounding box
-        bbox = detection.location_data.relative_bounding_box
-        x_min = int(bbox.xmin * width)
-        y_min = int(bbox.ymin * height)
-        box_width = int(bbox.width * width)
-        box_height = int(bbox.height * height)
+        # Get bounding box from Tasks API
+        bbox = detection.bounding_box
+        x_min = bbox.origin_x
+        y_min = bbox.origin_y
+        box_width = bbox.width
+        box_height = bbox.height
         x_max = x_min + box_width
         y_max = y_min + box_height
         
         # Calculate face center
         face_center = calculate_midpoint((x_min, y_min), (x_max, y_max))
         
-        # Get confidence
-        confidence = detection.score[0]
+        # Get confidence from categories
+        confidence = detection.categories[0].score if detection.categories else 0.0
         
         return {
             'bbox': {
@@ -141,17 +156,17 @@ class FaceTracker:
         
         Args:
             frame: Frame to draw on
-            detection: MediaPipe face detection
+            detection: MediaPipe Tasks Detection object
         """
         try:
             height, width = frame.shape[:2]
             
-            # Get bounding box
-            bbox = detection.location_data.relative_bounding_box
-            x_min = int(bbox.xmin * width)
-            y_min = int(bbox.ymin * height)
-            box_width = int(bbox.width * width)
-            box_height = int(bbox.height * height)
+            # Get bounding box from Tasks API
+            bbox = detection.bounding_box
+            x_min = bbox.origin_x
+            y_min = bbox.origin_y
+            box_width = bbox.width
+            box_height = bbox.height
             x_max = x_min + box_width
             y_max = y_min + box_height
             
@@ -164,7 +179,7 @@ class FaceTracker:
             cv2.circle(frame, face_center, 5, self.center_color, -1)
             
             # Draw label
-            confidence = detection.score[0]
+            confidence = detection.categories[0].score if detection.categories else 0.0
             label = f"Driver: {confidence:.2f}"
             label_position = (x_min, y_min - 10)
             
@@ -262,6 +277,6 @@ class FaceTracker:
     
     def release(self) -> None:
         """Release MediaPipe resources"""
-        if self.face_detection:
-            self.face_detection.close()
+        if self.detector:
+            self.detector.close()
         logger.info("Face tracker resources released")

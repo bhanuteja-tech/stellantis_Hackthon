@@ -10,7 +10,10 @@ from gesture.gesture_state import (
     Debouncer,
     ConfidenceTracker,
     MovingAverageFilter,
-    FalsePositiveFilter
+    FalsePositiveFilter,
+    AdaptiveThreshold,
+    GestureHoldDetector,
+    MicroMovementFilter
 )
 from gesture.gesture_detector import GestureDetector
 from gesture.gesture_controller import GestureController
@@ -23,6 +26,9 @@ __all__ = [
     'ConfidenceTracker',
     'MovingAverageFilter',
     'FalsePositiveFilter',
+    'AdaptiveThreshold',
+    'GestureHoldDetector',
+    'MicroMovementFilter',
     'GestureDetector',
     'GestureController'
 ]

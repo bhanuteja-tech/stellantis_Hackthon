@@ -37,6 +37,7 @@ def initialize_system_state():
             'current_mode': 'Navigation',
             'gesture_history': [],
             'voice_history': [],
+            'command_history': [],
             'system_logs': [
                 f"[{get_timestamp()}] System initialized",
                 f"[{get_timestamp()}] Configuration loaded",
@@ -137,9 +138,26 @@ def render_gesture_info_card():
 
 
 def render_map_panel():
-    """Render the map panel placeholder"""
+    """Render the map panel with interactive Folium map"""
     def content():
-        render_map_placeholder()
+        # Try to render Folium map if map controller is available
+        if 'map_controller' in st.session_state and 'map_renderer' in st.session_state:
+            try:
+                from map.map_controller import MapController
+                from map.map_renderer import MapRenderer
+                
+                map_controller = st.session_state.map_controller
+                map_renderer = st.session_state.map_renderer
+                
+                # Render the map
+                map_state = map_controller.get_state()
+                map_renderer.render_map(map_state, key="navigation_map")
+                
+            except Exception as e:
+                logger.error(f"Map rendering error: {str(e)}", exc_info=True)
+                render_map_placeholder()
+        else:
+            render_map_placeholder()
     
     render_glass_card("🗺️ Navigation Map", content)
 
@@ -148,20 +166,108 @@ def render_map_controls():
     """Render map control cards"""
     state = get_system_state()
     
-    def content():
+    # Use map state if available, otherwise use system state
+    if 'map_controller' in st.session_state:
+        map_state = st.session_state.map_controller.get_state()
+        zoom = map_state.get_zoom()
+        lat, lon = map_state.get_center()
+        map_mode = map_state.get_current_mode()
+        map_action = map_state.get_current_action()
+        last_gesture = map_state.get_last_gesture()
+        map_ready = map_state.is_ready()
+    else:
+        zoom = state['zoom_level']
         lat, lon = state['coordinates']
-        render_value_card("Current Zoom", str(state['zoom_level']))
+        map_mode = state.get('current_mode', 'Navigation')
+        map_action = state.get('current_action', '')
+        last_gesture = state.get('gesture', 'Idle')
+        map_ready = state.get('map_status', 'Ready')
+    
+    def content():
+        render_value_card("Current Zoom", str(zoom))
         render_value_card("Latitude", f"{lat:.4f}")
         render_value_card("Longitude", f"{lon:.4f}")
     
     render_glass_card("🔍 Zoom Level", content)
     
     def content2():
-        lat, lon = state['coordinates']
         render_value_card("Latitude", f"{lat:.4f}")
         render_value_card("Longitude", f"{lon:.4f}")
     
-    render_glass_card("📍 Coordinates", content2)
+    render_glass_card("� Coordinates", content2)
+
+
+def render_navigation_status():
+    """Render premium navigation status HUD"""
+    state = get_system_state()
+    colors = config.get_theme_colors()
+    
+    # Use map state if available
+    if 'map_controller' in st.session_state:
+        map_state = st.session_state.map_controller.get_state()
+        zoom = map_state.get_zoom()
+        lat, lon = map_state.get_center()
+        map_mode = map_state.get_current_mode()
+        map_action = map_state.get_current_action()
+        last_gesture = map_state.get_last_gesture()
+        map_ready = map_state.is_ready()
+        safety_status = st.session_state.map_controller.get_safety_status()
+    else:
+        zoom = state['zoom_level']
+        lat, lon = state['coordinates']
+        map_mode = state.get('current_mode', 'Navigation')
+        map_action = state.get('current_action', '')
+        last_gesture = state.get('gesture', 'Idle')
+        map_ready = state.get('map_status', 'Ready')
+        safety_status = "Ready"
+    
+    # Get additional status
+    driver_status = state.get('driver_status', 'Not Detected')
+    gesture_status = state.get('gesture_status', 'Idle')
+    gesture_confidence = state.get('confidence', 0)
+    camera_status = state.get('camera_status', 'Disconnected')
+    fps = state.get('fps', 0)
+    
+    def content():
+        # Safety status with color coding
+        safety_color = colors['success'] if safety_status == "Gesture Accepted" or safety_status == "Ready" else colors['warning'] if safety_status in ["Low Confidence", "Waiting For Stable Gesture", "Gesture Locked", "Cooldown Active"] else colors['error']
+        render_value_card("Safety Status", safety_status, safety_color)
+        
+        # Driver status
+        driver_color = colors['success'] if driver_status == 'Detected' else colors['error']
+        render_value_card("Driver Status", driver_status, driver_color)
+        
+        # Current gesture
+        gesture_color = colors['accent'] if gesture_status != 'Idle' else colors['secondary']
+        render_value_card("Current Gesture", gesture_status, gesture_color)
+        
+        # Gesture confidence
+        conf_color = colors['success'] if gesture_confidence > 70 else colors['warning'] if gesture_confidence > 40 else colors['error']
+        render_value_card("Gesture Confidence", f"{gesture_confidence}%", conf_color)
+        
+        # Current action
+        action_color = colors['accent'] if map_action else colors['secondary']
+        render_value_card("Current Action", map_action if map_action else 'None', action_color)
+        
+        # Navigation mode
+        render_value_card("Navigation Mode", map_mode, colors['secondary'])
+        
+        # Map info
+        render_value_card("Current Zoom", str(zoom))
+        render_value_card("Map Ready", "Yes" if map_ready else "No", colors['success'] if map_ready else colors['error'])
+        
+        # Coordinates
+        render_value_card("Latitude", f"{lat:.4f}")
+        render_value_card("Longitude", f"{lon:.4f}")
+        
+        # System info
+        fps_color = colors['success'] if fps >= 25 else colors['warning'] if fps >= 15 else colors['error']
+        render_value_card("System FPS", f"{fps}", fps_color)
+        
+        camera_color = colors['success'] if camera_status == 'Connected' else colors['error']
+        render_value_card("Camera Status", camera_status, camera_color)
+    
+    render_glass_card("🧭 Navigation HUD", content)
 
 
 def render_voice_status():
@@ -252,7 +358,7 @@ def render_dashboard():
         col3, col4, col5, col6 = st.columns([1, 1, 2, 1])
         
         with col3:
-            render_voice_status()
+            render_navigation_status()
         
         with col4:
             render_system_health()

@@ -234,38 +234,47 @@ class Debouncer:
 
 
 class ConfidenceTracker:
-    """Tracks and smooths confidence scores"""
+    """Tracks and smooths confidence scores with EMA"""
     
-    def __init__(self, window_size: int = 10):
+    def __init__(self, window_size: int = 10, alpha: float = 0.3):
         """
         Initialize confidence tracker
         
         Args:
             window_size: Number of samples to average
+            alpha: EMA smoothing factor (0-1, lower = smoother)
         """
         self.window_size = window_size
+        self.alpha = alpha
         self.confidences: deque = deque(maxlen=window_size)
+        self.ema_value = 0.0
+        self.ema_initialized = False
     
     def update(self, confidence: float) -> float:
         """
-        Update confidence tracker
+        Update confidence tracker with EMA smoothing
         
         Args:
             confidence: New confidence value (0-100)
             
         Returns:
-            Smoothed confidence value
+            Smoothed confidence value (EMA)
         """
         self.confidences.append(confidence)
         
-        if len(self.confidences) == 0:
-            return 0.0
+        # Initialize EMA on first value
+        if not self.ema_initialized:
+            self.ema_value = confidence
+            self.ema_initialized = True
+        else:
+            # Apply EMA formula: EMA = alpha * new + (1 - alpha) * old
+            self.ema_value = self.alpha * confidence + (1 - self.alpha) * self.ema_value
         
-        return sum(self.confidences) / len(self.confidences)
+        return self.ema_value
     
     def get_average(self) -> float:
         """
-        Get current average confidence
+        Get current average confidence (simple moving average)
         
         Returns:
             Average confidence value
@@ -274,9 +283,20 @@ class ConfidenceTracker:
             return 0.0
         return sum(self.confidences) / len(self.confidences)
     
+    def get_ema(self) -> float:
+        """
+        Get current EMA value
+        
+        Returns:
+            EMA smoothed confidence value
+        """
+        return self.ema_value
+    
     def reset(self) -> None:
         """Reset confidence tracker"""
         self.confidences.clear()
+        self.ema_value = 0.0
+        self.ema_initialized = False
 
 
 class MovingAverageFilter:
@@ -374,3 +394,185 @@ class FalsePositiveFilter:
     def reset(self) -> None:
         """Reset filter"""
         self.recent_detections.clear()
+
+
+class AdaptiveThreshold:
+    """Adaptive threshold that adjusts based on recent performance"""
+    
+    def __init__(self, initial_threshold: float = 60.0, min_threshold: float = 40.0, max_threshold: float = 80.0):
+        """
+        Initialize adaptive threshold
+        
+        Args:
+            initial_threshold: Starting threshold value
+            min_threshold: Minimum allowed threshold
+            max_threshold: Maximum allowed threshold
+        """
+        self.threshold = initial_threshold
+        self.min_threshold = min_threshold
+        self.max_threshold = max_threshold
+        self.recent_confidences: deque = deque(maxlen=20)
+        self.adjustment_factor = 0.1
+    
+    def update(self, confidence: float) -> float:
+        """
+        Update threshold based on recent confidence
+        
+        Args:
+            confidence: New confidence value
+            
+        Returns:
+            Current threshold value
+        """
+        self.recent_confidences.append(confidence)
+        
+        if len(self.recent_confidences) >= 5:
+            avg_confidence = sum(self.recent_confidences) / len(self.recent_confidences)
+            
+            # Adjust threshold based on average confidence
+            if avg_confidence > self.threshold + 10:
+                # High confidence, increase threshold
+                self.threshold = min(self.max_threshold, self.threshold + self.adjustment_factor)
+            elif avg_confidence < self.threshold - 10:
+                # Low confidence, decrease threshold
+                self.threshold = max(self.min_threshold, self.threshold - self.adjustment_factor)
+        
+        return self.threshold
+    
+    def check(self, value: float) -> bool:
+        """
+        Check if value meets current threshold
+        
+        Args:
+            value: Value to check
+            
+        Returns:
+            True if value meets threshold, False otherwise
+        """
+        return value >= self.threshold
+    
+    def reset(self) -> None:
+        """Reset threshold to initial value"""
+        self.threshold = 60.0
+        self.recent_confidences.clear()
+
+
+class GestureHoldDetector:
+    """Detects when a gesture is being held steadily"""
+    
+    def __init__(self, hold_duration: float = 1.0, stability_window: float = 0.5):
+        """
+        Initialize gesture hold detector
+        
+        Args:
+            hold_duration: Minimum duration to consider gesture held
+            stability_window: Time window to check stability
+        """
+        self.hold_duration = hold_duration
+        self.stability_window = stability_window
+        self.gesture_start_time = 0.0
+        self.current_gesture = None
+        self.gesture_changes: List[float] = []
+    
+    def update(self, gesture: str) -> Tuple[bool, float]:
+        """
+        Update hold detector with new gesture
+        
+        Args:
+            gesture: Current gesture
+            
+        Returns:
+            Tuple of (is_held, hold_duration)
+        """
+        current_time = time.time()
+        
+        # Reset on gesture change
+        if gesture != self.current_gesture:
+            self.current_gesture = gesture
+            self.gesture_start_time = current_time
+            self.gesture_changes = [current_time]
+            return False, 0.0
+        
+        # Track gesture changes for stability
+        self.gesture_changes.append(current_time)
+        
+        # Remove old changes outside stability window
+        self.gesture_changes = [
+            t for t in self.gesture_changes
+            if (current_time - t) <= self.stability_window
+        ]
+        
+        # Check if gesture is stable (few changes in window)
+        is_stable = len(self.gesture_changes) <= 2
+        hold_duration = current_time - self.gesture_start_time
+        
+        # Gesture is held if stable and duration met
+        is_held = is_stable and hold_duration >= self.hold_duration
+        
+        return is_held, hold_duration
+    
+    def reset(self) -> None:
+        """Reset hold detector"""
+        self.current_gesture = None
+        self.gesture_start_time = 0.0
+        self.gesture_changes.clear()
+
+
+class MicroMovementFilter:
+    """Filters out micro-movements to prevent accidental actions"""
+    
+    def __init__(self, movement_threshold: float = 0.001, min_movement_duration: float = 0.2):
+        """
+        Initialize micro-movement filter
+        
+        Args:
+            movement_threshold: Minimum movement to register
+            min_movement_duration: Minimum duration to consider intentional
+        """
+        self.movement_threshold = movement_threshold
+        self.min_movement_duration = min_movement_duration
+        self.last_position = None
+        self.movement_start_time = 0.0
+        self.current_movement = 0.0
+    
+    def update(self, position: float) -> Tuple[bool, float]:
+        """
+        Update filter with new position
+        
+        Args:
+            position: Current position value
+            
+        Returns:
+            Tuple of (is_intentional, movement_magnitude)
+        """
+        current_time = time.time()
+        
+        if self.last_position is None:
+            self.last_position = position
+            return False, 0.0
+        
+        # Calculate movement
+        movement = abs(position - self.last_position)
+        self.current_movement = movement
+        self.last_position = position
+        
+        # Check if movement exceeds threshold
+        if movement > self.movement_threshold:
+            if self.movement_start_time == 0.0:
+                self.movement_start_time = current_time
+            
+            # Check if movement duration is sufficient
+            duration = current_time - self.movement_start_time
+            is_intentional = duration >= self.min_movement_duration
+            
+            return is_intentional, movement
+        else:
+            # Reset if movement is below threshold
+            self.movement_start_time = 0.0
+            return False, movement
+    
+    def reset(self) -> None:
+        """Reset filter"""
+        self.last_position = None
+        self.movement_start_time = 0.0
+        self.current_movement = 0.0

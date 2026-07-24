@@ -1,7 +1,7 @@
 """
 GestureNav AI - Touchless Navigation Brain
 Main Streamlit Application
-Phase 2: Computer Vision Integration
+Phase 3: Gesture-Controlled Navigation Map
 """
 
 import streamlit as st
@@ -17,6 +17,8 @@ from ui.dashboard import (
     add_system_log
 )
 from gesture.gesture_controller import GestureController
+from map.map_controller import MapController
+from map.map_renderer import MapRenderer
 
 # Initialize logger
 logger = get_logger(__name__)
@@ -52,6 +54,26 @@ def process_frame():
         update_system_state('fps', result['fps'])
         update_system_state('gesture', result['gesture'])
         update_system_state('confidence', int(result['confidence']))
+        
+        # Get gesture state for safety checks
+        gesture_state = controller.gesture_detector.get_current_gesture()
+        is_stable = gesture_state.get('is_stable', False)
+        gesture_duration = gesture_state.get('duration', 0.0)
+        driver_present = result['driver_status'] == 'Detected'
+        
+        # Process gesture for map control if map controller exists
+        if 'map_controller' in st.session_state:
+            map_controller = st.session_state.map_controller
+            action_executed = map_controller.process_gesture(
+                result['gesture'],
+                result['confidence'],
+                is_stable,
+                gesture_duration,
+                driver_present
+            )
+            
+            if action_executed:
+                add_system_log(f"Map action: {map_controller.get_state().get_current_action()}")
         
         # Update current action based on gesture
         if result['gesture'] != 'Idle' and result['gesture'] != 'Paused':
@@ -90,6 +112,11 @@ def main():
                     st.session_state.gesture_controller = controller
                     st.session_state.camera_running = True
                     add_system_log("Camera connected successfully")
+                    
+                    # Initialize map controller and renderer
+                    st.session_state.map_controller = MapController()
+                    st.session_state.map_renderer = MapRenderer()
+                    add_system_log("Map controller initialized")
                 else:
                     add_system_log("Failed to initialize camera")
                     st.error("Failed to initialize camera. Please check your webcam.")
@@ -101,6 +128,13 @@ def main():
                 del st.session_state.gesture_controller
                 st.session_state.camera_running = False
                 add_system_log("Camera disconnected")
+                
+                # Clean up map controller and renderer
+                if 'map_controller' in st.session_state:
+                    del st.session_state.map_controller
+                if 'map_renderer' in st.session_state:
+                    del st.session_state.map_renderer
+                add_system_log("Map controller cleaned up")
         
         # Render dashboard
         render_dashboard()
